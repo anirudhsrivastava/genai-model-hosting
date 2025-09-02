@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-gemma-deployment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gemma-server
+  template:
+    metadata:
+      labels:
+        app: gemma-server
+        ai.gke.io/model: gemma-3-12b-it
+        ai.gke.io/inference-server: vllm
+        examples.ai.gke.io/source: user-guide
+    spec:
+      containers:
+      - name: inference-server
+        image: docker.io/vllm/vllm-openai:v0.10.0
+        resources:
+          requests:
+            cpu: "4"
+            # Increase memory to account for the emptyDir volume
+            #memory: "32Gi"
+            memory: "20Gi"
+            ephemeral-storage: "10Gi"
+            nvidia.com/gpu: "2"
+          limits:
+            cpu: "4"
+            memory: "20Gi"
+            ephemeral-storage: "10Gi"
+            nvidia.com/gpu: "2"
+        command: ["python3", "-m", "vllm.entrypoints.openai.api_server"]
+        args:
+        - --model=$(MODEL_ID)
+        - --tensor-parallel-size=2
+        - --host=0.0.0.0
+        - --port=8000
+        - --max-model-len=16384
+        - --max-num-seqs=4
+        env:
+        - name: LD_LIBRARY_PATH
+          value: ${LD_LIBRARY_PATH}:/usr/local/nvidia/lib64
+        - name: MODEL_ID
+          value: google/gemma-3-12b-it
+        - name: HUGGING_FACE_HUB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: hf-secret
+              key: hf_api_token
+        volumeMounts:
+        - name: model-storage
+          mountPath: /root/.cache/huggingface # Mount to the Hugging Face cache
+        - name: dshm
+          mountPath: /dev/shm
+      volumes:
+      - name: model-storage
+        persistentVolumeClaim:
+          claimName: my-pvc
+      - name: dshm
+        emptyDir:
+            medium: Memory
+            sizeLimit: "60Gi" # Example value, adjust as needed
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+        cloud.google.com/gke-gpu-driver-version: latest
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llm-service
+spec:
+  selector:
+    app: gemma-server
+  type: ClusterIP
+  ports:
+    - protocol: TCP
+      port: 8000
+      targetPort: 8000
